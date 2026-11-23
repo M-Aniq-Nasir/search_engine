@@ -1,8 +1,6 @@
 use crate::tokenizer;
-use std::env;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
-use std::process;
 
 struct Lexicon {
     word: String,
@@ -12,13 +10,13 @@ struct Lexicon {
 fn addLexicon(docNum:u32){
     let file = File::open("msmarco-docs.tsv").expect("Failed to open lexicon.tsv");
     let reader = BufReader::new(file);
-    let mut title: string;
-    let mut body: string;
+    let mut title: String;
+    let mut body: String;
 
     let tokens = vec![];
-    //
-    for(line in reader.lines().take(docNum as usize)){
-        let line = line.expect("Failed to read line");
+    
+    for line in reader.lines().take(docNum as usize){
+        let line = line.expect("Failed to read line from lexicon.tsv");
         let parts: Vec<&str> = line.split('\t').collect();
         if parts.len() != 4 {
             eprintln!("Invalid line format: {}", line);
@@ -32,14 +30,14 @@ fn addLexicon(docNum:u32){
     }
     tokens.sort();//sort in lexicographical order
     tokens.dedup();//remove duplicates
-    writeToFile(tokens, docid);
+    writeToFile(tokens);
 }
 
-fn writeToFile(tokens: Vec<String>, docid: String){
-    let path = "lexicon.tsv";
+fn writeToFile(tokens: Vec<String>){
+    let path = Path::new("lexicon.tsv");
     let mut file: File;
     let max_id : u32;
-    if(path.exists()){
+    if path.exists(){
         file = File::open(path).expect("Failed to open lexicon.tsv");
         let mut reader = BufReader::new(file);
         max_id = get_last_id(&mut file).expect("Failed to get last ID from lexicon.tsv");
@@ -101,3 +99,5 @@ fn get_last_id(file: &mut File) -> io::Result<u32> {
 
     Ok(max_id)
 }
+
+
