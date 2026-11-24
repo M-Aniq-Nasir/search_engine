@@ -5,7 +5,7 @@ pub struct Document {
     body: String,
 }
 
-implement Document {
+impl Document {
     pub fn new(id: String, url: String, title: String, body: String) -> Self {
         Document { id, url, title, body }
     }
