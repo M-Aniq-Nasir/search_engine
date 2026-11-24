@@ -1,10 +1,9 @@
-use crate::tokenizer;
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-struct LexiconManager {
+pub struct LexiconManager {
     lexicon: HashMap<String, u32>,
     max_id: u32,
 }
@@ -18,7 +17,8 @@ impl LexiconManager {
     }
 
     pub fn load_from_file(&mut self, file_path: &str) -> io::Result<()> {
-        let file = File::open(file_path)?;
+        
+        let file = Self::open_or_create_lexicon(file_path)?;
         let reader = BufReader::new(file);
 
         for line in reader.lines() {
@@ -34,7 +34,14 @@ impl LexiconManager {
         Ok(())
     }
 
-    pub fn save_to_file(&self, file_path: &str) -> io::Result<()> {
+    pub fn insert_if_not_exists(&mut self,word: &str){
+        if !self.lexicon.contains_key(word) {
+            self.max_id += 1;
+            self.lexicon.insert(word.to_string(), self.max_id);
+        }
+    }
+
+    fn save_to_file(&self, file_path: &str) -> io::Result<()> {
         let file = Self::open_or_create_lexicon(file_path)?;
         let mut writer = BufWriter::new(file);
 
