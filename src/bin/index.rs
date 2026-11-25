@@ -34,7 +34,9 @@ fn main(){
             url = parts[1].to_string();
             title = parts[2].to_string();
             body = parts[3].to_string();
+            //tokenize body
             tokens = t.tokenize(&body);
+            //tokenize body
             tokens.extend(t.tokenize(&title));
             for token in tokens{
                 manager.insert_if_not_exists(token.as_str());// delete this after using get_or_insert
@@ -42,6 +44,9 @@ fn main(){
                 // use the id you get for creating forward Index and inverted index
             }
         }
+
+        // save lexicon to files it is better to process this whole loop 
+        // for the dataset in chunks.
         manager.save_lexicon("src/docs/lexicon.tsv").expect("Failed to save lexicon");
     }
 }
