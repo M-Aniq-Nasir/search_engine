@@ -70,7 +70,7 @@ impl LexiconManager {
             .open(path)
     }
 
-    fn get_or_insert_word(&mut self, word: &str) -> u32 {
+    pub fn get_or_insert_word(&mut self, word: &str) -> u32 {
         if let Some(&id) = self.lexicon.get(word) {
             id
         } else {

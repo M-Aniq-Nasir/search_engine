@@ -28,6 +28,8 @@ fn main(){
             tokens.extend(t.tokenize(&title));
             for token in tokens{
                 manager.insert_if_not_exists(token.as_str());
+                // use get_or_insert to insert the token into the lexicon if it doesn't exist 
+                // use the id you get for creating forward Index and inverted index
             }
         }
         manager.save_lexicon("src/docs/lexicon.tsv").expect("Failed to save lexicon");
