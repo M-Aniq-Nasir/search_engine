@@ -16,6 +16,12 @@ fn main(){
     let mut title: String;
     let mut body: String;
     let mut tokens: Vec<String>;
+    //opening the forward index file or creating it if it does not exist. 
+    let forward_index = OpenOptions::new().append(true).create(true).open("src/docs/forward_index.tsv")?;
+    let mut forward_index_writer = BufWriter::new(forward_index);
+
+    //To keep track of how many lines we have traversed and record offsets for the documents in terms of line number.
+    let mut line_number = 1;
     for line in reader.lines() {
         let line = line.expect("Failed to read line");
         let parts: Vec<&str> = line.split('\t').collect();
@@ -31,5 +37,11 @@ fn main(){
             }
         }
         manager.save_lexicon("src/docs/lexicon.tsv").expect("Failed to save lexicon");
+        line_number = line_number+1;
+
+        //pushing all the data to the physical storage to prevent losing large amount of 
+        //data or file corruption incase of unexpected program closure.
+        forward_index_writer.flush()?;
+        forward_index_writer.get_ref().sync_all()?; 
     }
 }
