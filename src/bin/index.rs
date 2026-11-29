@@ -40,10 +40,10 @@ fn main() -> std::io::Result<()> {
     let mut forward_index_writer = BufWriter::new(forward_index);
 
     //variables to build the format of the forward_index
-    let mut title_id: String::new();
-    let mut url_id: String::new();
-    let mut body_id: String::new();
-    let mut word_in_url: String::new();
+    let mut title_id: String = String::new();
+    let mut url_id: String = String::new();
+    let mut body_id: String = String::new();
+    let mut word_in_url: String = String::new();
 
     //To keep track of how many lines we have traversed and record offsets for the documents in terms of line number.
     let mut line_number: u32 = 1;
