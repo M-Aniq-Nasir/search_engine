@@ -28,6 +28,8 @@ fn main() -> std::io::Result<()> {
 
     //extracting the offset of the last parsed doc from the forward index
     let mut last_parsed_doc_offset: u32=0;
+    //-- to change-- make forward index remember previous session progress
+    //currently erases it.
     if Path::new("src/docs/forward_index.tsv").exists() {
         //OPTIMIZE THIS LATER. .last() traverses the whole file from the start
         let forward_index = File::open("src/docs/forward_index.tsv").unwrap();
@@ -113,7 +115,7 @@ fn main() -> std::io::Result<()> {
         line_number = line_number+1;
         // save lexicon to files it is better to process this whole loop 
         // for the dataset in chunks.
-        if(curr_docs > chunk_size){
+        if curr_docs > chunk_size {
             manager.save_lexicon("src/docs/lexicon.tsv").expect("Failed to save lexicon");
             //pushing all the data to the physical storage to prevent losing large amount of 
             //data or file corruption incase of unexpected program closure. **ADD A TIMER HERE**
