@@ -49,6 +49,9 @@ fn main() -> std::io::Result<()> {
     let mut line_number: u32 = 1;
 
     //iterate each line for extracting tokens from title and body currently.
+
+    let chunk_size = 100;//100 docs currently. it is better to increase it for larger files.
+    let mut curr_docs = 1;
     for line in reader.lines() {
         if line_number<=last_parsed_doc_offset {
             line_number += 1 ;
@@ -66,7 +69,6 @@ fn main() -> std::io::Result<()> {
             tokens = t.tokenize(&body);
             //putting the body words in the lexicon and preparing to put their ids in the forward index.
             for token in tokens{
-                manager.insert_if_not_exists(token.as_str());// delete this after using get_or_insert
                 body_id += &manager.get_or_insert_word(token.as_str()).to_string() ;
                 body_id += " ";
             }
@@ -75,7 +77,6 @@ fn main() -> std::io::Result<()> {
             //putting the title words in the lexicon and prepping to put their ids in the forward index. 
             tokens = t.tokenize(&title);
             for token in tokens{
-                manager.insert_if_not_exists(token.as_str());// delete this after using get_or_insert
                 title_id += &manager.get_or_insert_word(token.as_str()).to_string();
                 title_id += " ";
             }
@@ -88,7 +89,6 @@ fn main() -> std::io::Result<()> {
             } else {
                 if !word_in_url.is_empty() {
                     if word_in_url != "www" && word_in_url != "com" && word_in_url != "http" && word_in_url != "https" {
-                    manager.insert_if_not_exists(&word_in_url);
                     url_id += &manager.get_or_insert_word(&word_in_url).to_string();
                     url_id += " "; 
                     }
@@ -109,17 +109,18 @@ fn main() -> std::io::Result<()> {
             title_id.clear();
             body_id.clear();
         }
-       
+        curr_docs = curr_docs + 1;
+        line_number = line_number+1;
         // save lexicon to files it is better to process this whole loop 
         // for the dataset in chunks.
-        manager.save_lexicon("src/docs/lexicon.tsv").expect("Failed to save lexicon");
-
-        line_number = line_number+1;
-
-        //pushing all the data to the physical storage to prevent losing large amount of 
-        //data or file corruption incase of unexpected program closure. **ADD A TIMER HERE**
-        forward_index_writer.flush()?;
-        forward_index_writer.get_ref().sync_all()?; 
+        if(curr_docs > chunk_size){
+            manager.save_lexicon("src/docs/lexicon.tsv").expect("Failed to save lexicon");
+            //pushing all the data to the physical storage to prevent losing large amount of 
+            //data or file corruption incase of unexpected program closure. **ADD A TIMER HERE**
+            forward_index_writer.flush()?;
+            forward_index_writer.get_ref().sync_all()?; 
+            curr_docs = 1;
+        }
     }
     Ok(())
 }
