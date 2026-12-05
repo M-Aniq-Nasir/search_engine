@@ -5,9 +5,9 @@ use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 // This is the main file for lexicon, forward index and inverted index.
-const DOCS_PATH: &str = "src/docs/docstemp.tsv";
-const LEXICON_PATH: &str = "src/docs/lexicon.tsv";
-const FORWARD_INDEX_PATH: &str = "src/docs/forward_index.tsv";
+const DOCS_PATH: &str = "docs/docstemp.tsv";
+const LEXICON_PATH: &str = "docs/lexicon.tsv";
+const FORWARD_INDEX_PATH: &str = "docs/forward_index.tsv";
 
 fn extract_url_token_ids(url: &str, manager: &mut LexiconManager) -> String {
     let mut out = String::new();

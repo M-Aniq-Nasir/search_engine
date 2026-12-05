@@ -3,3 +3,4 @@
 pub mod tokenizer;
 pub mod lexicon_manager;
 pub mod document;
+pub mod barrel_loader;
