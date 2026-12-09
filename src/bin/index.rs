@@ -1,249 +1,229 @@
 use search_engine::lexicon_manager::LexiconManager;
 use search_engine::tokenizer::Tokenizer;
-use std::fs::{File, OpenOptions};
-use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::fmt::{Display, Write as _};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::Path;
 
-// This is the main file for lexicon, forward index and inverted index.
+// Builds the lexicon (word -> id) and the forward index (doc -> word ids).
+//
+// Input  docs/docstemp.tsv        : id \t url \t title \t body
+// Output docs/lexicon.tsv         : word <-> word_id (format owned by LexiconManager)
+// Output docs/forward_index.tsv   : doc_id \t doc_byte_offset \t url_ids \t title_ids \t body_ids
+// Output docs/forward_index.checkpoint : next_docstemp_offset \t forward_index_len
+//
+// Crash safety: each chunk is committed in this order:
+//   1. save lexicon          (so every word id used by the chunk is already durable)
+//   2. append chunk to forward index + fsync
+//   3. atomically write the checkpoint
+// On restart, the forward index is truncated back to the checkpointed length, so a
+// half-written chunk can never leave duplicate/partial rows or ids missing from the lexicon.
+
 const DOCS_PATH: &str = "docs/docstemp.tsv";
 const LEXICON_PATH: &str = "docs/lexicon.tsv";
 const FORWARD_INDEX_PATH: &str = "docs/forward_index.tsv";
+const CHECKPOINT_PATH: &str = "docs/forward_index.checkpoint";
 
-fn extract_url_token_ids(url: &str, manager: &mut LexiconManager) -> String {
-    let mut out = String::new();
-    let mut current_word = String::new();
+// Larger chunks = fewer full-lexicon rewrites; smaller = less work redone after a crash.
+const CHUNK_DOCS: usize = 50_000;
+const CHUNK_BYTES: usize = 128 << 20;
+const IO_BUF: usize = 1 << 20;
 
-    // Checking the URL for words.
-    for c in url.chars() {
-        if c.is_ascii_alphabetic() {
-            current_word.push(c.to_ascii_lowercase());
-        } else if !current_word.is_empty() {
-            if !matches!(
-                current_word.as_str(),
-                "www" | "com" | "http" | "https"
-            ) {
-                let id = manager.get_or_insert_word(&current_word);
-                // FIX: Join IDs with a single space instead of appending trailing spaces
-                // and calling `.trim_end()` without reassigning the returned String.
-                if !out.is_empty() {
-                    out.push(' ');
-                }
-                out.push_str(&id.to_string());
-            }
-            current_word.clear();
-        }
+/// Appends `id` to `out`, space-separated.
+fn push_id(out: &mut String, id: impl Display) {
+    if !out.is_empty() {
+        out.push(' ');
     }
+    let _ = write!(out, "{}", id);
+}
 
-    // Pushing the last word if the URL ends with an alphabetic character.
-    // FIX: Removed the redundant `insert_if_not_exists` call before `get_or_insert_word`
-    // because `get_or_insert_word` already inserts missing words in one lookup.
-    if !current_word.is_empty()
-        && !matches!(
-            current_word.as_str(),
-            "www" | "com" | "http" | "https"
-        )
+/// Splits the URL into ASCII-alphabetic words, lowercases them, drops boilerplate,
+/// and appends their ids to `out`.
+fn extract_url_token_ids(
+    url: &str,
+    manager: &mut LexiconManager,
+    scratch: &mut String,
+    out: &mut String,
+) {
+    for word in url
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|w| !w.is_empty())
     {
-        let id = manager.get_or_insert_word(&current_word);
-        if !out.is_empty() {
-            out.push(' ');
+        scratch.clear();
+        scratch.push_str(word);
+        scratch.make_ascii_lowercase();
+        if matches!(scratch.as_str(), "www" | "com" | "http" | "https") {
+            continue;
         }
-        out.push_str(&id.to_string());
-    }
-
-    out
-}
-
-fn tokens_to_ids(tokens: Vec<String>, manager: &mut LexiconManager) -> String {
-    let mut out = String::new();
-    for token in tokens {
-        let id = manager.get_or_insert_word(token.as_str());
-        // FIX: Build space-separated IDs cleanly without unstored `.trim_end()` calls
-        // that previously left trailing spaces on token ID lists.
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(&id.to_string());
-    }
-    out
-}
-
-// FIX: Added backward chunked reading so resuming does not scan the entire
-// `forward_index.tsv` from byte 0 via `.lines().last()`, which is O(N) on large files.
-fn read_last_line(path: &Path) -> io::Result<Option<String>> {
-    let mut file = File::open(path)?;
-    let file_len = file.metadata()?.len();
-    if file_len == 0 {
-        return Ok(None);
-    }
-
-    let mut pos = file_len;
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
-
-    while pos > 0 {
-        let read_size = (pos.min(chunk.len() as u64)) as usize;
-        pos -= read_size as u64;
-        file.seek(SeekFrom::Start(pos))?;
-        file.read_exact(&mut chunk[..read_size])?;
-
-        for &b in chunk[..read_size].iter().rev() {
-            if b == b'\n' {
-                if !buf.is_empty() {
-                    buf.reverse();
-                    // FIX: Strip trailing `\r` so Windows CRLF line endings do not corrupt parsed numbers.
-                    let line = String::from_utf8_lossy(&buf)
-                        .trim_end_matches('\r')
-                        .to_string();
-                    if !line.trim().is_empty() {
-                        return Ok(Some(line));
-                    }
-                    buf.clear();
-                }
-            } else {
-                buf.push(b);
-            }
-        }
-    }
-
-    if !buf.is_empty() {
-        buf.reverse();
-        let line = String::from_utf8_lossy(&buf)
-            .trim_end_matches('\r')
-            .to_string();
-        if !line.trim().is_empty() {
-            return Ok(Some(line));
-        }
-    }
-
-    Ok(None)
-}
-
-// Extracting the `docstemp.tsv` byte offset of the last parsed doc from the forward index.
-fn get_last_parsed_doc_offset(forward_path: &Path) -> u64 {
-    if !forward_path.exists() {
-        return 0;
-    }
-
-    // FIX: Use `read_last_line` and safe `.ok().unwrap_or(0)` instead of chaining `.unwrap()`
-    // calls that would panic if a line is empty or malformed.
-    match read_last_line(forward_path) {
-        Ok(Some(last_line)) => last_line
-            .split('\t')
-            .nth(1)
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .unwrap_or(0),
-        _ => 0,
+        push_id(out, manager.get_or_insert_word(scratch.as_str()));
     }
 }
 
-// FIX: Compute exact starting byte offset of `forward_index.tsv` so appending
-// records true byte offsets even across resumed sessions.
-fn get_forward_index_end_offset(forward_path: &Path) -> io::Result<u64> {
-    if !forward_path.exists() {
-        return Ok(0);
+fn tokens_to_ids(tokens: Vec<String>, manager: &mut LexiconManager, out: &mut String) {
+    for token in &tokens {
+        push_id(out, manager.get_or_insert_word(token.as_str()));
     }
-    Ok(forward_path.metadata()?.len())
+}
+
+/// Returns (next_docstemp_offset, forward_index_len) if a checkpoint exists.
+fn load_checkpoint() -> io::Result<Option<(u64, u64)>> {
+    let text = match fs::read_to_string(CHECKPOINT_PATH) {
+        Ok(t) => t,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut it = text.trim().split('\t');
+    let a = it.next().and_then(|s| s.parse::<u64>().ok());
+    let b = it.next().and_then(|s| s.parse::<u64>().ok());
+    match (a, b) {
+        (Some(a), Some(b)) => Ok(Some((a, b))),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "corrupt forward_index.checkpoint",
+        )),
+    }
+}
+
+fn save_checkpoint(docs_offset: u64, forward_len: u64) -> io::Result<()> {
+    let tmp = format!("{CHECKPOINT_PATH}.tmp");
+    let mut f = File::create(&tmp)?;
+    writeln!(f, "{}\t{}", docs_offset, forward_len)?;
+    f.sync_all()?;
+    drop(f);
+    fs::rename(&tmp, CHECKPOINT_PATH)
+}
+
+fn commit_chunk(
+    manager: &mut LexiconManager,
+    forward_file: &mut File,
+    chunk: &mut Vec<u8>,
+    forward_len: &mut u64,
+    docs_next_offset: u64,
+) -> io::Result<()> {
+    // 1. Lexicon first: every id referenced by `chunk` must be durable before the rows are.
+    manager
+        .save_lexicon(LEXICON_PATH)
+        .expect("Failed to save lexicon");
+    // 2. Rows.
+    forward_file.write_all(chunk)?;
+    forward_file.sync_all()?;
+    *forward_len += chunk.len() as u64;
+    chunk.clear();
+    // 3. Checkpoint.
+    save_checkpoint(docs_next_offset, *forward_len)
 }
 
 fn main() -> io::Result<()> {
-    // Set the default path for dataset file.
-    let docs_path = Path::new(DOCS_PATH);
     let forward_path = Path::new(FORWARD_INDEX_PATH);
 
-    // Create a lexicon manager and first load lexicon from file.
+    // Resume point: where to continue in docstemp.tsv and how long forward_index.tsv
+    // was at that moment.
+    let (mut docs_offset, mut forward_len) = match load_checkpoint()? {
+        Some(cp) => cp,
+        None => {
+            if forward_path.metadata().map(|m| m.len() > 0).unwrap_or(false) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{FORWARD_INDEX_PATH} exists but has no checkpoint; delete it and re-run"),
+                ));
+            }
+            (0, 0)
+        }
+    };
+
     let mut manager = LexiconManager::new();
     manager
         .load_from_file(LEXICON_PATH)
         .expect("Failed to load lexicon");
-
-    // Initialize tokenizer to tokenize the documents.
     let tokenizer = Tokenizer::new();
 
-    // Open the main dataset file and create a buffered reader.
-    let file = File::open(docs_path).expect("Failed to open dataset file");
-    let mut reader = BufReader::new(file);
-
-    // FIX: Remembers previous session progress using the last parsed `docstemp.tsv`
-    // byte offset and opens `forward_index.tsv` with `append(true)`.
-    let last_parsed_doc_offset = get_last_parsed_doc_offset(forward_path);
-    let mut forward_byte_offset: u64 = get_forward_index_end_offset(forward_path)?;
-
-    // Opening the forward index file or creating it if it does not exist.
-    let forward_file = OpenOptions::new()
-        .append(true)
+    // Drop anything written after the last checkpoint (partial / uncommitted rows).
+    let mut forward_file = OpenOptions::new()
+        .write(true)
         .create(true)
         .open(forward_path)?;
-    let mut forward_writer = BufWriter::new(forward_file);
+    forward_file.set_len(forward_len)?;
+    forward_file.seek(SeekFrom::Start(forward_len))?;
 
-    // 500 docs per chunk; increase for larger files to reduce full-lexicon rewrites.
-    let chunk_size: usize = 500;
+    let mut reader = BufReader::with_capacity(IO_BUF, File::open(DOCS_PATH)?);
+    reader.seek(SeekFrom::Start(docs_offset))?; // jump straight to unprocessed docs
+
+    // Reused buffers: no per-document allocations except what the tokenizer returns.
+    let mut line: Vec<u8> = Vec::with_capacity(64 * 1024);
+    let mut chunk: Vec<u8> = Vec::with_capacity(IO_BUF);
+    let mut body_ids = String::new();
+    let mut title_ids = String::new();
+    let mut url_ids = String::new();
+    let mut scratch = String::new();
+
     let mut docs_in_chunk: usize = 0;
-    let mut doc_byte_offset: u64 = 0;
-    let mut line_buf = String::new();
+    let mut indexed: u64 = 0;
+    let mut skipped: u64 = 0;
 
-    // FIX: Track exact byte offset before reading each line from `docstemp.tsv` and
-    // before tokenizing/writing so offsets match the true file byte positions.
     loop {
-        doc_byte_offset = reader.stream_position()?;
-        line_buf.clear();
-        let bytes_read = reader.read_line(&mut line_buf)?;
-        if bytes_read == 0 {
+        line.clear();
+        let n = reader.read_until(b'\n', &mut line)?;
+        if n == 0 {
             break;
         }
+        // Track offsets ourselves: no lseek syscall per line.
+        let doc_offset = docs_offset;
+        docs_offset += n as u64;
 
-        if doc_byte_offset < last_parsed_doc_offset {
-            continue;
-        }
-
-        let line = line_buf.trim_end_matches(&['\r', '\n'][..]);
-        let parts: Vec<&str> = line.split('\t').collect();
-        if parts.len() == 4 {
-            let id = parts[0];
-            let url = parts[1];
-            let title = parts[2];
-            let body = parts[3];
-
-            // Capture the row's starting byte offset in `forward_index.tsv` before writing,
-            // and tokenizes fields before writing the record.
-            let row_forward_offset = forward_byte_offset;
-            let body_ids = tokens_to_ids(tokenizer.tokenize(body), &mut manager);
-            let title_ids = tokens_to_ids(tokenizer.tokenize(title), &mut manager);
-            let url_ids = extract_url_token_ids(url, &mut manager);
-
-            // Store `doc_byte_offset` (offset in `docstemp.tsv`) so documents can be sought
-            // directly by byte position; `row_forward_offset` tracks position in `forward_index.tsv`.
-            let record = format!(
-                "{}\t{}\t{}\t{}\t{}\n",
-                id, doc_byte_offset, url_ids, title_ids, body_ids
-            );
-            forward_writer.write_all(record.as_bytes())?;
-            forward_byte_offset += record.len() as u64;
-
-            // Advance resume offset past this entire line in `docstemp.tsv`.
-            let next_doc_offset = doc_byte_offset + bytes_read as u64;
-            docs_in_chunk += 1;
-
-            // Save lexicon to file and flush/sync forward index in chunks to limit data loss
-            // if the program closes unexpectedly.
-            if docs_in_chunk >= chunk_size {
-                forward_writer.flush()?;
-                forward_writer.get_ref().sync_all()?;
-                manager
-                    .save_lexicon(LEXICON_PATH)
-                    .expect("Failed to save lexicon");
-                docs_in_chunk = 0;
+        let text = match std::str::from_utf8(&line) {
+            Ok(t) => t.trim_end_matches(&['\r', '\n'][..]),
+            Err(_) => {
+                skipped += 1;
+                continue;
             }
-            let _ = (row_forward_offset, next_doc_offset);
+        };
+
+        // Exactly 4 tab-separated fields, parsed without allocating a Vec.
+        let mut f = text.split('\t');
+        let (Some(id), Some(url), Some(title), Some(body), None) =
+            (f.next(), f.next(), f.next(), f.next(), f.next())
+        else {
+            skipped += 1;
+            continue;
+        };
+
+        body_ids.clear();
+        title_ids.clear();
+        url_ids.clear();
+        tokens_to_ids(tokenizer.tokenize(body), &mut manager, &mut body_ids);
+        tokens_to_ids(tokenizer.tokenize(title), &mut manager, &mut title_ids);
+        extract_url_token_ids(url, &mut manager, &mut scratch, &mut url_ids);
+
+        writeln!(
+            chunk,
+            "{}\t{}\t{}\t{}\t{}",
+            id, doc_offset, url_ids, title_ids, body_ids
+        )?;
+        docs_in_chunk += 1;
+        indexed += 1;
+
+        if docs_in_chunk >= CHUNK_DOCS || chunk.len() >= CHUNK_BYTES {
+            commit_chunk(
+                &mut manager,
+                &mut forward_file,
+                &mut chunk,
+                &mut forward_len,
+                docs_offset,
+            )?;
+            docs_in_chunk = 0;
         }
     }
 
-    // FIX: Flush/sync remaining buffered forward-index rows and save the lexicon at the end
-    // of the loop so trailing documents (fewer than `chunk_size`) are not lost in memory.
-    forward_writer.flush()?;
-    forward_writer.get_ref().sync_all()?;
-    manager
-        .save_lexicon(LEXICON_PATH)
-        .expect("Failed to save final lexicon");
+    if !chunk.is_empty() {
+        commit_chunk(
+            &mut manager,
+            &mut forward_file,
+            &mut chunk,
+            &mut forward_len,
+            docs_offset,
+        )?;
+    }
 
+    println!("Indexed {indexed} docs this run, {skipped} malformed lines skipped.");
     Ok(())
 }

@@ -7,11 +7,15 @@ pub struct Tokenizer {
     stopwords: HashSet<String>, // words to exclude from tokens
 }
 
+impl Default for Tokenizer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Tokenizer {
     pub fn new() -> Self {
-        let pattern = Regex::new(
-            r"(?u)[\p{L}]+(?:[-'][\p{L}\p{N}]+)*"
-        ).unwrap();
+        let pattern = Regex::new(r"(?u)[\p{L}]+(?:[-'][\p{L}\p{N}]+)*").unwrap();
 
         let stopwords: HashSet<String> = [
             "a", "an", "the", "and", "or", "but", "if", "in", "on", "at", "to", "for",
@@ -31,7 +35,7 @@ impl Tokenizer {
 
     pub fn tokenize(&self, text: &str) -> Vec<String> {
         let normalized: String = text.nfc().collect();
-        let mut tokens = Vec::new();
+        let mut tokens = Vec::with_capacity(normalized.len() / 8);
 
         for matched in self.pattern.find_iter(&normalized) {
             let token = matched.as_str().to_lowercase();
@@ -43,31 +47,32 @@ impl Tokenizer {
                 }
 
                 for part in token.split('-') {
-                    self.add_word(part, &mut tokens);
+                    if Self::is_valid_word(part, &self.stopwords) {
+                        tokens.push(part.to_string());
+                    }
                 }
-
-                continue;
+            } else if Self::is_valid_word(&token, &self.stopwords) {
+                tokens.push(token);
             }
-
-            self.add_word(&token, &mut tokens);
         }
 
         tokens
     }
 
     fn has_min_letters(text: &str, min_letters: usize) -> bool {
-        text.chars().filter(|c| c.is_alphabetic()).count() >= min_letters
+        text.chars()
+            .filter(|c| c.is_alphabetic())
+            .take(min_letters)
+            .count()
+            >= min_letters
     }
 
-    fn add_word(&self, word: &str, tokens: &mut Vec<String>) {
-        if word.is_empty()
-            || !Self::has_min_letters(word, 2)
-            || word.chars().all(|c| c.is_numeric() || matches!(c, '^' | '+' | '-' | '.' | ',' | '×' | 'x'))
-            || self.stopwords.contains(word)
-        {
-            return;
-        }
-
-        tokens.push(word.to_string());
+    fn is_valid_word(word: &str, stopwords: &HashSet<String>) -> bool {
+        !word.is_empty()
+            && Self::has_min_letters(word, 2)
+            && !word
+                .chars()
+                .all(|c| c.is_numeric() || matches!(c, '^' | '+' | '-' | '.' | ',' | '×' | 'x'))
+            && !stopwords.contains(word)
     }
 }

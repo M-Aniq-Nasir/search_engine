@@ -7,4 +7,3 @@ edition = "2021"
 [dependencies]
 regex = "1"
 unicode-normalization = "0.1"
-rust-stemmers = "1"
