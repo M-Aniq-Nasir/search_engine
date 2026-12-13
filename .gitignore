@@ -1,1 +1,4 @@
 /target
+/autocomplete-wasm/target
+/static/pkg
+/docs/query_log.tsv
