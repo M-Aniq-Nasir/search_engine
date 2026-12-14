@@ -4,6 +4,7 @@ use std::fmt::{Display, Write as _};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::Path;
+use search_engine::ingest;
 
 // Builds the lexicon (word -> id) and the forward index (doc -> word ids).
 //
@@ -115,6 +116,9 @@ fn commit_chunk(
 
 fn main() -> io::Result<()> {
     let forward_path = Path::new(FORWARD_INDEX_PATH);
+    let added = ingest::ingest_new_docs()?;
+    println!("Added {added} new documents to docstemp.tsv");
+
 
     // Resume point: where to continue in docstemp.tsv and how long forward_index.tsv
     // was at that moment.
