@@ -1,4 +1,5 @@
 use crate::lexicon_manager::LexiconManager;
+use crate::semantic::SemanticSearch;
 use crate::tokenizer::Tokenizer;
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap};
@@ -368,4 +369,77 @@ pub fn fetch_doc(reader: &mut BufReader<File>, offset: u64, line: &mut String) -
     let (id, url, title, body) = (f.next()?, f.next()?, f.next()?, f.next()?);
     
     Some([id.to_string(), url.to_string(), title.to_string(), body.to_string()])
+}
+
+// ---------------------------------------------------------------- semantic search
+/// How many similar words to add per query word.
+const SEM_NEIGHBORS: usize = 5;
+/// Ignore neighbours below this cosine similarity (0..1) so weak matches don't add noise.
+const SEM_MIN_SIM: f32 = 0.6;
+/// Similar words count for less than the words the user actually typed.
+const SEM_WEIGHT: f32 = 0.5;
+
+/// Like `run_query`, but first adds words with a similar meaning (query expansion).
+/// Returns the hits plus the extra words that were added, so the UI can show them.
+pub fn run_query_semantic(
+    idx: &mut Index,
+    lex: &LexiconManager,
+    tokenizer: &Tokenizer,
+    sem: &SemanticSearch,
+    query: &str,
+    k: usize,
+) -> io::Result<(Vec<Hit>, Vec<String>)> {
+    let words = tokenizer.tokenize(query);
+
+    // 1. The words the user typed (full weight).
+    let mut ids: Vec<u32> = words.iter().filter_map(|w| lookup_word(lex, w)).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let mut candidates: Vec<(u32, f32)> = ids.iter().map(|&id| (id, 1.0)).collect();
+
+    // 2. Similar words from the embeddings (reduced weight, only words we have indexed).
+    let mut added: Vec<String> = Vec::new();
+    for w in &words {
+        for (syn, sim) in sem.similar(w, SEM_NEIGHBORS, SEM_MIN_SIM, |c| lookup_word(lex, c).is_some()) {
+            if let Some(id) = lookup_word(lex, &syn) {
+                if !candidates.iter().any(|&(c, _)| c == id) {
+                    candidates.push((id, sim * SEM_WEIGHT));
+                    added.push(syn);
+                }
+            }
+        }
+    }
+
+    // 3. Skip words that don't exist in the index, and very common ones (as run_query does).
+    let n = idx.num_docs;
+    let mut with_df: Vec<(u32, f32, u32)> = Vec::new();
+    for (id, weight) in candidates {
+        let df = idx.doc_freq(id)?;
+        if df > 0 {
+            with_df.push((id, weight, df));
+        }
+    }
+    if with_df.len() > 1 {
+        let keep: Vec<(u32, f32, u32)> = with_df
+            .iter()
+            .copied()
+            .filter(|&(_, _, df)| df as f32 <= MAX_DF_RATIO * n)
+            .collect();
+        if !keep.is_empty() {
+            with_df = keep;
+        }
+    }
+
+    // 4. One term per word; a similar word's idf is scaled down by its weight.
+    let mut terms = Vec::with_capacity(with_df.len());
+    for (id, weight, df) in with_df {
+        let df = df as f32;
+        let idf = (1.0 + (n - df + 0.5).max(0.0) / (df + 0.5)).ln() * weight;
+        terms.push(Term { idf, postings: idx.postings(id)?, pos: 0 });
+    }
+
+    // OR search: a document matching any word is a candidate, and matching more
+    // (or the exact words) scores higher, so exact matches still rank first.
+    let hits = top_k(idx, &mut terms, false, k);
+    Ok((hits, added))
 }

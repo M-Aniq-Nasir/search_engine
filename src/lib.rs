@@ -7,3 +7,4 @@ pub mod searcher;
 pub mod suggest;
 pub mod pages;
 pub mod ingest;
+pub mod semantic;

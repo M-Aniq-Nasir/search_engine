@@ -2,3 +2,4 @@
 /autocomplete-wasm/target
 /static/pkg
 /docs/query_log.tsv
+/docs/glove.6B.50d.txt

@@ -1,6 +1,7 @@
 use axum::{extract::{Query, State}, http::StatusCode, response::Html, routing::get, Json, Router};
 use search_engine::lexicon_manager::LexiconManager;
-use search_engine::searcher::{fetch_doc, run_query, Index, DOCS_PATH, LEXICON_PATH};
+use search_engine::searcher::{fetch_doc, run_query, run_query_semantic, Index, DOCS_PATH, LEXICON_PATH};
+use search_engine::semantic::SemanticSearch;
 use search_engine::tokenizer::Tokenizer;
 use search_engine::{pages, suggest::Suggester};
 use serde::Deserialize;
@@ -15,12 +16,16 @@ struct Engine {
     lex: LexiconManager,
     tok: Tokenizer,
     docs: BufReader<File>,
+    sem: Option<SemanticSearch>, // None = keyword search only
 }
 
 impl Engine {
     /// Top `k` documents as [id, url, title, body].
     fn search(&mut self, query: &str, k: usize) -> io::Result<Vec<[String; 4]>> {
-        let hits = run_query(&mut self.index, &self.lex, &self.tok, query, k)?;
+        let hits = match &self.sem {
+            Some(sem) => run_query_semantic(&mut self.index, &self.lex, &self.tok, sem, query, k)?.0,
+            None => run_query(&mut self.index, &self.lex, &self.tok, query, k)?,
+        };
         let mut line = String::new();
         Ok(hits.iter().filter_map(|h| fetch_doc(&mut self.docs, h.doc, &mut line)).collect())
     }
@@ -76,7 +81,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tok = Tokenizer::new();
     let suggester = Suggester::build(DOCS_PATH, &lex, &tok)?;
     let docs = BufReader::new(File::open(DOCS_PATH)?);
-    let engine = Engine { index: Index::load()?, lex, tok, docs };
+    let sem = match SemanticSearch::load("docs/glove.6B.50d.txt", 50_000) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            eprintln!("Semantic search disabled (could not load embeddings): {e}");
+            None
+        }
+    };
+    let engine = Engine { index: Index::load()?, lex, tok, docs, sem };
     let app = Arc::new(App { engine: Mutex::new(engine), suggester });
     let router = Router::new()
         .route("/", get(|| async { Html(pages::home()) }))
