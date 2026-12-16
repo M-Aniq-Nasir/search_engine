@@ -6,6 +6,8 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
 use std::time::Instant;
 
+//to test if the semantic search is working.
+
 const TOP_K: usize = 10;
 const EMBEDDINGS_PATH: &str = "docs/glove.6B.50d.txt";
 const MAX_EMBEDDING_WORDS: usize = 50_000;

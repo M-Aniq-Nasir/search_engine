@@ -1,10 +1,11 @@
+use search_engine::ingest;
 use search_engine::lexicon_manager::LexiconManager;
+use search_engine::suggest::{update_autocomplete_cache, AUTOCOMPLETE_TERMS_PATH};
 use search_engine::tokenizer::Tokenizer;
 use std::fmt::{Display, Write as _};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::Path;
-use search_engine::ingest;
 
 // Builds the lexicon (word -> id) and the forward index (doc -> word ids).
 //
@@ -227,6 +228,8 @@ fn main() -> io::Result<()> {
             docs_offset,
         )?;
     }
+
+    update_autocomplete_cache(DOCS_PATH, AUTOCOMPLETE_TERMS_PATH)?;
 
     println!("Indexed {indexed} docs this run, {skipped} malformed lines skipped.");
     Ok(())

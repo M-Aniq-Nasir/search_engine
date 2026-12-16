@@ -334,6 +334,7 @@ dependencies = [
  "axum",
  "regex",
  "serde",
+ "serde_json",
  "tokio",
  "tower-http",
  "unicode-normalization",

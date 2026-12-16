@@ -5,6 +5,10 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
 use std::time::Instant;
 
+
+//Command line check file to see if the search is working.
+
+
 const TOP_K: usize = 10;
 
 fn main() -> io::Result<()> {

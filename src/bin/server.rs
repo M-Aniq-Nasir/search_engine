@@ -3,7 +3,10 @@ use search_engine::lexicon_manager::LexiconManager;
 use search_engine::searcher::{fetch_doc, run_query, run_query_semantic, Index, DOCS_PATH, LEXICON_PATH};
 use search_engine::semantic::SemanticSearch;
 use search_engine::tokenizer::Tokenizer;
-use search_engine::{pages, suggest::Suggester};
+use search_engine::{
+    pages,
+    suggest::{Suggester, AUTOCOMPLETE_TERMS_PATH},
+};
 use serde::Deserialize;
 use std::{fs::File, io::{self, BufReader}, sync::{Arc, Mutex}, time::Instant};
 use tower_http::services::ServeDir;
@@ -79,7 +82,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut lex = LexiconManager::new();
     lex.load_from_file(LEXICON_PATH)?;
     let tok = Tokenizer::new();
-    let suggester = Suggester::build(DOCS_PATH, &lex, &tok)?;
+    let suggester = Suggester::build(AUTOCOMPLETE_TERMS_PATH, &lex, &tok)?;
     let docs = BufReader::new(File::open(DOCS_PATH)?);
     let sem = match SemanticSearch::load("docs/glove.6B.50d.txt", 50_000) {
         Ok(s) => Some(s),
