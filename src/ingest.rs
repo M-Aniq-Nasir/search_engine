@@ -1,10 +1,10 @@
 //! Appends new documents from docs/incoming/ to the end of docs/docstemp.tsv.
 //!
 //! Supported files:
-//!   .json   one object, or an array of objects: {"id"?, "url"?, "title"?, "body"}
+//!   .json   one object, or an array of objects: {"id", "url"?, "title"?, "body"}
 //!   .jsonl  one such object per line
-//!   .tsv    id \t url \t title \t body   (or url \t title \t body)
-//!   .txt    optional "id:", "url:", "title:" lines at the top, the rest is the body
+//!   .tsv    id \t url \t title \t body
+//!   .txt    required "id:" and optional "url:", "title:" lines at the top
 //!
 //! Each file is added completely or not at all, then moved to docs/processed/.
 
@@ -55,8 +55,7 @@ fn from_tsv(line: &str) -> io::Result<Doc> {
     let f: Vec<&str> = line.split('\t').collect();
     let (id, url, title, body) = match f[..] {
         [id, url, title, body] => (id, url, title, body),
-        [url, title, body] => ("", url, title, body),
-        _ => return Err(invalid("TSV lines need 3 or 4 fields")),
+        _ => return Err(invalid("TSV lines need exactly 4 fields, including an ID")),
     };
     Ok(Doc {
         id: clean(id),
@@ -124,6 +123,9 @@ fn parse_file(path: &Path) -> io::Result<Vec<Doc>> {
     if docs.is_empty() || docs.iter().any(|d| d.body.is_empty()) {
         return Err(invalid("no documents, or a document has an empty body"));
     }
+    if docs.iter().any(|d| d.id.is_empty()) {
+        return Err(invalid("every document must have a non-empty ID"));
+    }
     Ok(docs)
 }
 
@@ -170,13 +172,7 @@ fn append_file(source: &Path, docs: &[Doc]) -> io::Result<()> {
     }
 
     for d in docs {
-        // The byte offset is unique in an append-only file, so it makes a free id.
-        let id = if d.id.is_empty() {
-            format!("N{}", old_len + block.len() as u64)
-        } else {
-            d.id.clone()
-        };
-        writeln!(block, "{}\t{}\t{}\t{}", id, d.url, d.title, d.body)?;
+        writeln!(block, "{}\t{}\t{}\t{}", d.id, d.url, d.title, d.body)?;
     }
 
     // Journal first, so a crash from here on can be rolled back.
@@ -223,4 +219,55 @@ pub fn ingest_new_docs() -> io::Result<usize> {
         }
     }
     Ok(added)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_path(extension: &str) -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "search_engine_ingest_{}_{}.{}",
+            std::process::id(),
+            stamp,
+            extension
+        ))
+    }
+
+    #[test]
+    fn requires_and_preserves_ids_for_supported_input_formats() {
+        let json_path = temp_path("json");
+        fs::write(
+            &json_path,
+            r#"{"id":"DOC193812","url":"https://example.test","title":"Title","body":"Body"}"#,
+        )
+        .unwrap();
+        assert_eq!(parse_file(&json_path).unwrap()[0].id, "DOC193812");
+        fs::write(&json_path, r#"{"title":"Title","body":"Body"}"#).unwrap();
+        assert!(parse_file(&json_path).is_err());
+        fs::remove_file(json_path).unwrap();
+
+        let tsv_path = temp_path("tsv");
+        fs::write(&tsv_path, "DOC193812\thttps://example.test\tTitle\tBody\n").unwrap();
+        assert_eq!(parse_file(&tsv_path).unwrap()[0].id, "DOC193812");
+        fs::write(&tsv_path, "https://example.test\tTitle\tBody\n").unwrap();
+        assert!(parse_file(&tsv_path).is_err());
+        fs::remove_file(tsv_path).unwrap();
+
+        let txt_path = temp_path("txt");
+        fs::write(
+            &txt_path,
+            "id: DOC193812\nurl: https://example.test\ntitle: Title\n\nBody\n",
+        )
+        .unwrap();
+        assert_eq!(parse_file(&txt_path).unwrap()[0].id, "DOC193812");
+        fs::write(&txt_path, "title: Title\n\nBody\n").unwrap();
+        assert!(parse_file(&txt_path).is_err());
+        fs::remove_file(txt_path).unwrap();
+    }
 }
